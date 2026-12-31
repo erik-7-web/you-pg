@@ -17,8 +17,13 @@ const __dirname = path.dirname(__filename);
  */
 export function runMigrations(targetDb) {
   const db = targetDb || getDatabase();
-  const schemaPath = path.join(__dirname, 'sqlite-schema.sql');
-  const schemaSql = fs.readFileSync(schemaPath, 'utf8');
+  if (db.dialect === 'postgres') {
+    const pgSchemaPath = path.join(__dirname, 'schema.sql');
+    const pgSchemaSql = fs.readFileSync(pgSchemaPath, 'utf8');
+    db.exec(pgSchemaSql);
+  } else {
+    const schemaPath = path.join(__dirname, 'sqlite-schema.sql');
+    const schemaSql = fs.readFileSync(schemaPath, 'utf8');
 
   // Detect if customers table has an obsolete schema (phone_number/merchant_id instead of email/mobile_number, or password_hash NOT NULL).
   // The old table is only rebuilt when it holds no customers: a schema mismatch must never destroy customer data.
@@ -169,6 +174,7 @@ export function runMigrations(targetDb) {
   try { db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_unique_attributed_bank_ref ON payment_observations (bank_reference_number) WHERE bank_reference_number IS NOT NULL AND attributed_payment_id IS NOT NULL;"); } catch {}
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_observations_fingerprint ON payment_observations (fingerprint_hash);"); } catch {}
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_observations_attributed_payment ON payment_observations (attributed_payment_id);"); } catch {}
+  }
 
   // Seed default merchant if empty
   const merchantRepo = new MerchantRepository(db);

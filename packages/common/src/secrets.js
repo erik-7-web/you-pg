@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -7,12 +8,14 @@ import { encrypt, decrypt } from './crypto.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Resolved from this file, not cwd: every service must read the same files.
 const SECRETS_DIR = path.resolve(__dirname, '../../../data/.secrets');
+const FALLBACK_SECRETS_DIR = path.join(os.tmpdir(), '.youpi-secrets');
 
 const cache = new Map();
 
 /**
  * Resolves a service secret: explicit env var first, else a random value
  * generated once and persisted under data/.secrets/ (shared by all local services).
+ * Falls back to os.tmpdir() or in-memory on read-only serverless filesystems (e.g. Vercel).
  * @param {string} name file-safe secret name
  * @param {string} [envVar] env var that overrides the file
  * @returns {string}
@@ -22,24 +25,44 @@ export function resolveSecret(name, envVar) {
   if (fromEnv) return fromEnv;
   if (cache.has(name)) return cache.get(name);
 
-  const file = path.join(SECRETS_DIR, name);
+  const dirs = process.env.VERCEL === '1'
+    ? [FALLBACK_SECRETS_DIR]
+    : [SECRETS_DIR, FALLBACK_SECRETS_DIR];
+
   let value = '';
-  try { value = fs.readFileSync(file, 'utf8').trim(); } catch {}
-  if (!value) {
-    fs.mkdirSync(SECRETS_DIR, { recursive: true, mode: 0o700 });
-    const fresh = crypto.randomBytes(32).toString('hex');
+  for (const dir of dirs) {
+    const file = path.join(dir, name);
+    try { value = fs.readFileSync(file, 'utf8').trim(); } catch {}
+    if (value) {
+      try { fs.chmodSync(dir, 0o700); } catch {}
+      try { fs.chmodSync(file, 0o600); } catch {}
+      cache.set(name, value);
+      return value;
+    }
     try {
-      fs.writeFileSync(file, fresh, { flag: 'wx', mode: 0o600 });
-      value = fresh;
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const fresh = crypto.randomBytes(32).toString('hex');
+      try {
+        fs.writeFileSync(file, fresh, { flag: 'wx', mode: 0o600 });
+        value = fresh;
+      } catch {
+        value = fs.readFileSync(file, 'utf8').trim();
+      }
+      if (value) {
+        try { fs.chmodSync(dir, 0o700); } catch {}
+        try { fs.chmodSync(file, 0o600); } catch {}
+        cache.set(name, value);
+        return value;
+      }
     } catch {
-      // Another process created it first: use theirs.
-      value = fs.readFileSync(file, 'utf8').trim();
+      // Read-only filesystem or permission error; try next fallback directory.
     }
   }
-  // Harden permissions for pre-existing stores as well as freshly generated keys.
-  // chmod can be unavailable on some hosts (e.g. Windows), so fail best-effort here.
-  try { fs.chmodSync(SECRETS_DIR, 0o700); } catch {}
-  try { fs.chmodSync(file, 0o600); } catch {}
+
+  if (process.env.VERCEL === '1' && envVar) {
+    console.warn(`[secrets] ${envVar} is not set on Vercel; using ephemeral in-memory secret. Set ${envVar} in Vercel Environment Variables so all services share the same secret.`);
+  }
+  value = crypto.randomBytes(32).toString('hex');
   cache.set(name, value);
   return value;
 }
@@ -93,7 +116,8 @@ function isLoopbackRemoteAddress(remoteAddress) {
 
 /** True only when the caller proves it is a trusted co-located internal service. */
 export function isInternalServiceRequest(req) {
-  if (!isLoopbackRemoteAddress(req?.socket?.remoteAddress)) return false;
+  const isVercelWithConfiguredSecret = process.env.VERCEL === '1' && Boolean((process.env.INTERNAL_SERVICE_TOKEN || '').trim());
+  if (!isVercelWithConfiguredSecret && !isLoopbackRemoteAddress(req?.socket?.remoteAddress)) return false;
   const match = /^Bearer\s+(.+)$/i.exec(req?.headers?.['authorization'] || '');
   const presented = (match ? match[1].trim() : '') || (req?.headers?.['x-internal-token'] || '');
   return Boolean(presented) && safeEqual(presented, getInternalServiceToken());
