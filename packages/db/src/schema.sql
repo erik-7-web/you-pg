@@ -203,23 +203,32 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_retry ON webhook_deliveries (is_successful, next_retry_at);
 
--- Durable terminal-event outbox: populated in the same SQLite transaction as the status update.
+-- Durable terminal-event outbox: populated in the same transaction as the status update.
 -- Only NEW terminal transitions are queued; migrations must never replay historic orders.
 CREATE TABLE IF NOT EXISTS payment_webhook_outbox (
     payment_id TEXT NOT NULL REFERENCES payment_sessions(id) ON DELETE CASCADE,
     event_type TEXT NOT NULL CHECK(event_type IN ('SUCCESS','FAILED','EXPIRED','CANCELLED','OBSERVED_SUCCESS','MANUAL_REVIEW','RECONCILED')),
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (payment_id, event_type)
 );
 
-CREATE TRIGGER IF NOT EXISTS trg_terminal_payment_webhook_outbox
-AFTER UPDATE OF status ON payment_sessions
-WHEN NEW.status IN ('SUCCESS','FAILED','EXPIRED','CANCELLED','OBSERVED_SUCCESS','MANUAL_REVIEW','RECONCILED')
- AND OLD.status != NEW.status
+CREATE OR REPLACE FUNCTION trg_fn_terminal_payment_webhook_outbox()
+RETURNS TRIGGER AS $$
 BEGIN
-    INSERT OR IGNORE INTO payment_webhook_outbox (payment_id, event_type)
-    VALUES (NEW.id, NEW.status);
+    INSERT INTO payment_webhook_outbox (payment_id, event_type)
+    VALUES (NEW.id, NEW.status)
+    ON CONFLICT (payment_id, event_type) DO NOTHING;
+    RETURN NEW;
 END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_terminal_payment_webhook_outbox ON payment_sessions;
+CREATE TRIGGER trg_terminal_payment_webhook_outbox
+AFTER UPDATE OF status ON payment_sessions
+FOR EACH ROW
+WHEN (NEW.status IN ('SUCCESS','FAILED','EXPIRED','CANCELLED','OBSERVED_SUCCESS','MANUAL_REVIEW','RECONCILED')
+  AND OLD.status IS DISTINCT FROM NEW.status)
+EXECUTE FUNCTION trg_fn_terminal_payment_webhook_outbox();
 
 -- 8. Support Tickets & Ticket Messages
 CREATE TABLE IF NOT EXISTS support_tickets (

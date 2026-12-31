@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -102,10 +103,11 @@ export async function formatQrDataUrl(rawText, qrcodeModule = null) {
 export class WhatsAppBerryService extends EventEmitter {
   constructor(options = {}) {
     super();
+    const dataBase = process.env.VERCEL === '1' ? path.join(os.tmpdir(), 'youpi-data') : path.resolve(rootDir, 'data');
     this.sessionId = options.sessionId || 'youpi_berry_session';
-    this.sessionPath = options.sessionPath || path.resolve(rootDir, 'data/berry_auth');
-    this.databasePath = options.databasePath || path.resolve(rootDir, 'data/berry_store.db');
-    this.metaFile = options.metaFile || path.resolve(rootDir, 'data/whatsapp_session.json');
+    this.sessionPath = options.sessionPath || path.join(dataBase, 'berry_auth');
+    this.databasePath = options.databasePath || path.join(dataBase, 'berry_store.db');
+    this.metaFile = options.metaFile || path.join(dataBase, 'whatsapp_session.json');
 
     this.status = 'DISCONNECTED'; // 'DISCONNECTED' | 'QR_READY' | 'PAIRING_CODE_READY' | 'CONNECTING' | 'CONNECTED'
     this.phoneNumber = null;
